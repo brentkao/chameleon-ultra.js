@@ -1,6 +1,6 @@
 import * as _ from 'lodash-es'
 import { SerialPort } from 'serialport'
-import { Duplex } from 'stream'
+import { Duplex, Readable, Writable } from 'stream'
 import { type ChameleonUltra } from '../ChameleonUltra'
 import { setObject } from '../iifeExportHelper'
 import { type AdapterInstallResp, type UltraPlugin, type PluginInstallContext, type SerialPortOption } from '../types'
@@ -9,6 +9,22 @@ async function findDevicePath (): Promise<string> {
   const device = _.find(await SerialPort.list(), { vendorId: '6868', productId: '8686' }) // ChameleonUltra
   if (_.isNil(device)) throw new Error('device not found')
   return device?.path
+}
+
+function toWebDuplex (duplex: Duplex): { readable: ReadableStream<Buffer>, writable: WritableStream<Buffer> } {
+  const anyDuplex = Duplex as unknown as { toWeb?: (d: Duplex) => { readable: ReadableStream<Buffer>, writable: WritableStream<Buffer> } }
+  if (typeof anyDuplex.toWeb === 'function') return anyDuplex.toWeb(duplex)
+
+  const anyReadable = Readable as unknown as { toWeb?: (d: Duplex) => ReadableStream<Buffer> }
+  const anyWritable = Writable as unknown as { toWeb?: (d: Duplex) => WritableStream<Buffer> }
+  if (typeof anyReadable.toWeb === 'function' && typeof anyWritable.toWeb === 'function') {
+    return {
+      readable: anyReadable.toWeb(duplex),
+      writable: anyWritable.toWeb(duplex),
+    }
+  }
+
+  throw new Error('Duplex.toWeb is not available in this Node.js runtime. Please upgrade Node.js or use test-serial-direct.js')
 }
 
 export default class SerialPortAdapter implements UltraPlugin {
@@ -50,7 +66,7 @@ export default class SerialPortAdapter implements UltraPlugin {
         })
         this.duplex?.once('close', () => { void ultra.disconnect(new Error('SerialPort closed')) })
         this.#debug(`port connected, path = ${path}, baudRate = ${baudRate}`)
-        ultra.port = _.merge(Duplex.toWeb(this.duplex), {
+        ultra.port = _.merge(toWebDuplex(this.duplex), {
           isOpen: () => { return this.duplex?.isOpen ?? false },
           isDfu: () => false, // TODO: dfu
         })
